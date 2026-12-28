@@ -1,9 +1,11 @@
 name: Build executables
 
 on:
-  push:
-  pull_request:
-  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -22,7 +24,7 @@ jobs:
             artifact: elevation-finder-windows-x86_64.exe
             binary: elevation-finder.exe
           - name: macOS arm64
-            os: macos-latest
+            os: macos-15
             artifact: elevation-finder-macos-arm64
             binary: elevation-finder
           - name: macOS x86_64
@@ -31,7 +33,7 @@ jobs:
             binary: elevation-finder
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -60,7 +62,14 @@ jobs:
           mkdir -p dist
           cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
 
-      - uses: actions/upload-artifact@v4
+      - name: Attach executable to the published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "dist/${{ matrix.artifact }}" --clobber
+
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}

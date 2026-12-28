@@ -4,7 +4,7 @@ Desktop 3D terrain viewer. Navigate the landscape, search for a place, country, 
 
 ## Builds
 
-GitHub Actions builds the Linux, Windows, and macOS executables on GitHub's runners. The workflow is `.github/workflows/build.yml`. Built binaries are workflow artifacts and are not committed to this repository.
+GitHub Actions builds the Linux, Windows, and macOS executables on GitHub's runners when a release is published. The workflow is `.github/workflows/build.yml`. The built binaries are attached to that release and are not committed to this repository.
 
 Local Linux build:
 
