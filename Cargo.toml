@@ -1,0 +1,16 @@
+[package]
+name = "elevation-finder"
+version = "1.0.0"
+edition = "2021"
+description = "Desktop 3D terrain viewer with elevation-range highlighting and place search"
+license = "MIT"
+
+[dependencies]
+three-d = { version = "0.18.2", features = ["egui-gui"] }
+ureq = { version = "2.12", features = ["tls", "json"] }
+image = { version = "0.25", default-features = false, features = ["webp"] }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
