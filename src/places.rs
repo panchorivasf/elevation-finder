@@ -64,6 +64,8 @@ pub const LABELS: &[PlaceLabel] = &[
     PlaceLabel { name: "Chamonix", kind: "city", lat: 45.9237, lon: 6.8694 },
     PlaceLabel { name: "Kathmandu", kind: "city", lat: 27.7172, lon: 85.3240 },
     PlaceLabel { name: "Cusco", kind: "city", lat: -13.5319, lon: -71.9675 },
+    PlaceLabel { name: "Curicó", kind: "city", lat: -34.9854, lon: -71.2394 },
+    PlaceLabel { name: "Valparaíso", kind: "city", lat: -33.0472, lon: -71.6127 },
     PlaceLabel { name: "La Paz", kind: "city", lat: -16.4897, lon: -68.1193 },
     PlaceLabel { name: "Quito", kind: "city", lat: -0.1807, lon: -78.4678 },
     PlaceLabel { name: "Mexico City", kind: "city", lat: 19.4326, lon: -99.1332 },

@@ -4,7 +4,16 @@ Desktop 3D terrain viewer. Navigate the landscape, search for a place, country, 
 
 ## Builds
 
-GitHub Actions builds the Linux, Windows, and macOS executables on GitHub's runners when a release is published. The workflow is `.github/workflows/build.yml`. The built binaries are attached to that release and are not committed to this repository.
+GitHub Actions builds installers when a release is published. The workflow is `.github/workflows/build.yml`. The installers are attached to that release and are not committed to this repository.
+
+Published installers:
+
+- Windows: `ElevationFinder_0.1.1_x64-setup.exe`
+- macOS Apple Silicon: `ElevationFinder_0.1.1_aarch64.dmg`
+- macOS Intel: `ElevationFinder_0.1.1_x64.dmg`
+- Linux: `ElevationFinder_0.1.1_amd64.deb`
+
+You can also run the workflow manually with **Run workflow**. A manual run builds the installers as workflow artifacts and does not attach them to a release.
 
 Local Linux build:
 
@@ -22,10 +31,12 @@ The Linux binary is `target/release/elevation-finder`.
 - Search box flies the camera to a place
 - Minimum and maximum elevation fields update the highlight
 
+While terrain is loading, the 3D view shows how many elevation tiles have arrived. Tiles that are still loading or failed are drawn gray and are not treated as elevation. If some tiles are missing, the view says how many and offers Retry. If elevation tiles cannot be downloaded, the view shows the error.
+
 ## Data sources
 
 - Elevation: [Mapterhorn](https://mapterhorn.com/) Terrarium tiles
 - Place search: [Nominatim](https://nominatim.openstreetmap.org/) with [Open-Meteo](https://open-meteo.com/) as a backup
-- Locality labels: built-in country, region, city, and peak names
+- Locality labels: OpenStreetMap place names from OpenFreeMap, with the searched place always labeled
 
 No API key is required.

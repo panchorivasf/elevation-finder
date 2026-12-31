@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Elevation Finder
+Comment=3D terrain viewer with elevation highlighting and place search
+Exec=elevation-finder
+Icon=elevation-finder
+Terminal=false
+Categories=Education;Science;Geography;

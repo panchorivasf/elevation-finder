@@ -1,48 +1,28 @@
-name: Build executables
+name: Build installers
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux x86_64
-            os: ubuntu-latest
-            artifact: elevation-finder-linux-x86_64
-            binary: elevation-finder
-          - name: Windows x86_64
-            os: windows-latest
-            artifact: elevation-finder-windows-x86_64.exe
-            binary: elevation-finder.exe
-          - name: macOS arm64
-            os: macos-15
-            artifact: elevation-finder-macos-arm64
-            binary: elevation-finder
-          - name: macOS x86_64
-            os: macos-15-intel
-            artifact: elevation-finder-macos-x86_64
-            binary: elevation-finder
-
+  linux:
+    name: Linux amd64 deb
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install Linux GUI libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config \
+            dpkg-dev \
             libfontconfig1-dev \
             libxkbcommon-dev \
             libwayland-dev \
@@ -53,21 +33,145 @@ jobs:
             libgl1-mesa-dev \
             libegl1-mesa-dev
 
-      - name: Build release executable
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
         run: cargo build --release --locked
 
-      - name: Stage executable
+      - name: Build Debian package
+        run: |
+          chmod +x packaging/linux/build-deb.sh
+          VERSION=0.1.1 packaging/linux/build-deb.sh
+          dpkg-deb -I dist/ElevationFinder_0.1.1_amd64.deb
+          dpkg-deb -I dist/ElevationFinder_0.1.1_amd64.deb | grep -q libc6
+
+      - name: Attach Debian package to the published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/ElevationFinder_0.1.1_amd64.deb --clobber
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ElevationFinder_0.1.1_amd64.deb
+          path: dist/ElevationFinder_0.1.1_amd64.deb
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 setup
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+
+      - name: Reject a Visual C++ runtime dependency
+        shell: pwsh
+        run: |
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe was not found." }
+          $output = & $dumpbin.FullName /dependents target\release\elevation-finder.exe | Out-String
+          Write-Output $output
+          if ($output -match "VCRUNTIME") { throw "elevation-finder.exe still imports the Visual C++ runtime." }
+
+      - name: Install NSIS
+        run: choco install nsis -y
+
+      - name: Build setup executable
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -DVERSION=0.1.1 packaging/windows/installer.nsi
 
-      - name: Attach executable to the published release
+      - name: Attach setup executable to the published release
+        if: github.event_name == 'release'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/ElevationFinder_0.1.1_x64-setup.exe --clobber
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ElevationFinder_0.1.1_x64-setup.exe
+          path: dist/ElevationFinder_0.1.1_x64-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }} dmg
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-apple-darwin
+            artifact: ElevationFinder_0.1.1_x64.dmg
+          - arch: arm64
+            target: aarch64-apple-darwin
+            artifact: ElevationFinder_0.1.1_aarch64.dmg
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify binary architecture
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" "dist/${{ matrix.artifact }}" --clobber
+          binary="target/${{ matrix.target }}/release/elevation-finder"
+          file "$binary"
+          lipo -info "$binary"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            lipo -info "$binary" | grep -q arm64
+          else
+            lipo -info "$binary" | grep -q x86_64
+          fi
+
+      - name: Build app bundle and disk image
+        run: |
+          app="dist/Elevation Finder.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist/dmg
+          cp "target/${{ matrix.target }}/release/elevation-finder" "$app/Contents/MacOS/elevation-finder"
+          chmod +x "$app/Contents/MacOS/elevation-finder"
+          cp packaging/macos/Info.plist "$app/Contents/Info.plist"
+          mkdir -p dist/AppIcon.iconset
+          sips -z 16 16 assets/icon.png --out dist/AppIcon.iconset/icon_16x16.png
+          sips -z 32 32 assets/icon.png --out dist/AppIcon.iconset/icon_16x16@2x.png
+          sips -z 32 32 assets/icon.png --out dist/AppIcon.iconset/icon_32x32.png
+          sips -z 64 64 assets/icon.png --out dist/AppIcon.iconset/icon_32x32@2x.png
+          sips -z 128 128 assets/icon.png --out dist/AppIcon.iconset/icon_128x128.png
+          sips -z 256 256 assets/icon.png --out dist/AppIcon.iconset/icon_128x128@2x.png
+          sips -z 256 256 assets/icon.png --out dist/AppIcon.iconset/icon_256x256.png
+          sips -z 512 512 assets/icon.png --out dist/AppIcon.iconset/icon_256x256@2x.png
+          sips -z 512 512 assets/icon.png --out dist/AppIcon.iconset/icon_512x512.png
+          sips -z 1024 1024 assets/icon.png --out dist/AppIcon.iconset/icon_512x512@2x.png
+          iconutil -c icns dist/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --verbose "$app"
+          cp -R "$app" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Elevation Finder" -srcfolder dist/dmg -ov -format UDZO "dist/${{ matrix.artifact }}"
+
+      - name: Attach disk image to the published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/${{ matrix.artifact }}" --clobber
 
       - uses: actions/upload-artifact@v7
         with:

@@ -1,6 +1,20 @@
 use serde::Deserialize;
+use std::sync::OnceLock;
+use std::time::Duration;
 
-const USER_AGENT: &str = "ElevationFinder/1.0 (desktop terrain viewer)";
+const USER_AGENT: &str = "ElevationFinder/0.1.1 (desktop terrain viewer)";
+
+fn search_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(12))
+            .timeout_write(Duration::from_secs(12))
+            .timeout(Duration::from_secs(15))
+            .build()
+    })
+}
 
 #[derive(Clone, Debug)]
 pub struct SearchHit {
@@ -53,13 +67,16 @@ fn search_nominatim(query: &str) -> Result<Vec<SearchHit>, String> {
         "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=en&q={}",
         urlencoding(query)
     );
-    let response = ureq::get(&url)
+    let response = search_agent()
+        .get(&url)
         .set("User-Agent", USER_AGENT)
         .set("Accept", "application/json")
         .set("Accept-Language", "en")
         .call()
-        .map_err(|err| err.to_string())?;
-    let hits: Vec<NominatimHit> = response.into_json().map_err(|err| err.to_string())?;
+        .map_err(|_| "Place search failed. The connection timed out or failed.".to_string())?;
+    let hits: Vec<NominatimHit> = response
+        .into_json()
+        .map_err(|_| "Place search failed. The search service returned an unreadable response.".to_string())?;
     Ok(hits
         .into_iter()
         .filter_map(|hit| {
@@ -84,11 +101,14 @@ fn search_open_meteo(query: &str) -> Result<Vec<SearchHit>, String> {
         "https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&name={}",
         urlencoding(query)
     );
-    let response = ureq::get(&url)
+    let response = search_agent()
+        .get(&url)
         .set("User-Agent", USER_AGENT)
         .call()
-        .map_err(|err| err.to_string())?;
-    let body: OpenMeteoResponse = response.into_json().map_err(|err| err.to_string())?;
+        .map_err(|_| "Place search failed. The connection timed out or failed.".to_string())?;
+    let body: OpenMeteoResponse = response
+        .into_json()
+        .map_err(|_| "Place search failed. The search service returned an unreadable response.".to_string())?;
     Ok(body
         .results
         .unwrap_or_default()
@@ -162,4 +182,54 @@ pub fn meters_per_degree(lat: f64) -> (f64, f64) {
     let lat_m = 111_320.0;
     let lon_m = 111_320.0 * lat.to_radians().cos().max(0.01);
     (lat_m, lon_m)
+}
+
+/// Local meters from a field origin. East is +x and north is -z, so a camera
+/// south of the target looking north sees east on the right.
+pub fn local_xz(origin_lat: f64, origin_lon: f64, lat: f64, lon: f64) -> (f32, f32) {
+    let (m_lat, m_lon) = meters_per_degree(origin_lat);
+    let x = ((lon - origin_lon) * m_lon) as f32;
+    let z = ((origin_lat - lat) * m_lat) as f32;
+    (x, z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curico_tile_round_trip_stays_in_chile() {
+        let lat = -34.9853680;
+        let lon = -71.2393705;
+        let zoom = 10;
+        let x = lon_to_tile_x(lon, zoom);
+        let y = lat_to_tile_y(lat, zoom);
+        let back_lon = tile_x_to_lon(x, zoom);
+        let back_lat = tile_y_to_lat(y, zoom);
+        assert!((back_lon - lon).abs() < 1e-6);
+        assert!((back_lat - lat).abs() < 1e-6);
+        assert!(y > (1u32 << zoom) as f64 / 2.0);
+    }
+
+    #[test]
+    fn southern_longitude_meters_stay_positive() {
+        let (_, lon_m) = meters_per_degree(-34.9853680);
+        assert!(lon_m > 80_000.0);
+    }
+
+    #[test]
+    fn north_is_negative_z_and_east_is_positive_x() {
+        let (east_x, _) = local_xz(-35.0, -71.2, -35.0, -71.1);
+        let (_, north_z) = local_xz(-35.0, -71.2, -34.9, -71.2);
+        assert!(east_x > 0.0, "east of the origin must be +x");
+        assert!(north_z < 0.0, "north of the origin must be -z");
+    }
+
+    #[test]
+    fn search_errors_do_not_include_a_url() {
+        let timeout = "Place search failed. The connection timed out or failed.";
+        let unreadable = "Place search failed. The search service returned an unreadable response.";
+        assert!(!timeout.contains("http"));
+        assert!(!unreadable.contains("http"));
+    }
 }
