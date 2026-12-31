@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod export;
 mod geo;
 mod labels;
 mod places;
 mod terrain;
 
+use export::{build_overlay, default_export_name, ensure_kmz_path, selected_export_range, write_kmz};
 use geo::{local_xz, search_places, SearchHit};
 use labels::{load_area_labels, MapLabel};
 use places::LABELS;
@@ -42,6 +44,7 @@ struct AppState {
     flew_for_load: bool,
     retry_search: bool,
     panel_right: f32,
+    exporting: bool,
 }
 
 enum WorkerMsg {
@@ -63,6 +66,9 @@ enum WorkerMsg {
     Labels {
         id: u64,
         labels: Vec<MapLabel>,
+    },
+    Export {
+        result: Result<String, String>,
     },
 }
 
@@ -128,6 +134,7 @@ fn main() {
         flew_for_load: false,
         retry_search: false,
         panel_right: 385.0,
+        exporting: false,
     };
 
     let (tx, rx) = mpsc::channel();
@@ -253,6 +260,17 @@ fn main() {
                     WorkerMsg::Labels { id, labels } if id == state.load_id => {
                         state.area_labels = labels;
                     }
+                    WorkerMsg::Export { result } => {
+                        state.exporting = false;
+                        match result {
+                            Ok(path) => {
+                                state.status = format!("Saved Google Earth overlay to {path}.");
+                            }
+                            Err(err) => {
+                                state.status = err;
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -262,6 +280,7 @@ fn main() {
         let mut apply_range = false;
         let mut start_search = false;
         let mut retry_load = false;
+        let mut start_export = false;
 
         camera.set_viewport(frame_input.viewport);
         handle_pan(&mut camera, &mut control, &frame_input.events);
@@ -324,6 +343,14 @@ fn main() {
                         if ui.button("Update highlight").clicked() {
                             apply_range = true;
                         }
+                        ui.separator();
+                        ui.label("Google Earth");
+                        if state.exporting {
+                            ui.add_enabled(false, three_d::egui::Button::new("Exporting overlay…"));
+                        } else if ui.button("Export overlay").clicked() {
+                            start_export = true;
+                        }
+                        ui.label("Saves a KMZ of the selected elevation range for Google Earth.");
                         ui.separator();
                         if state.loading {
                             ui.colored_label(
@@ -487,6 +514,10 @@ fn main() {
             });
         }
 
+        if start_export {
+            begin_export(&mut state, &tx);
+        }
+
         if apply_range {
             match parse_range(&state.min_text, &state.max_text) {
                 Ok((min, max)) => {
@@ -593,6 +624,47 @@ fn start_load(state: &mut AppState, tx: &mpsc::Sender<WorkerMsg>, label: &str) {
         }))
         .unwrap_or_else(|_| Err("Terrain loading stopped unexpectedly.".to_string()));
         let _ = tx.send(WorkerMsg::Terrain { id, result });
+    });
+}
+
+fn begin_export(state: &mut AppState, tx: &mpsc::Sender<WorkerMsg>) {
+    if state.exporting {
+        return;
+    }
+    let Some(field) = state.field.clone() else {
+        state.status = "Load terrain before exporting a Google Earth overlay.".to_string();
+        return;
+    };
+    let (min_elev, max_elev) = match selected_export_range(&state.min_text, &state.max_text) {
+        Ok(range) => range,
+        Err(err) => {
+            state.status = err;
+            return;
+        }
+    };
+    let default_name = default_export_name(&state.focus_label);
+    let picked = rfd::FileDialog::new()
+        .set_title("Export Google Earth overlay")
+        .set_file_name(&default_name)
+        .add_filter("Google Earth overlay", &["kmz"])
+        .save_file();
+    let Some(path) = picked else {
+        state.status = "Google Earth export cancelled.".to_string();
+        return;
+    };
+    let path = ensure_kmz_path(path);
+    let place_name = state.focus_label.clone();
+    state.exporting = true;
+    state.status = "Exporting Google Earth overlay…".to_string();
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let overlay = build_overlay(&field, min_elev, max_elev, &place_name)?;
+            write_kmz(&path, &overlay)?;
+            Ok(path.display().to_string())
+        }))
+        .unwrap_or_else(|_| Err("Google Earth export stopped unexpectedly.".to_string()));
+        let _ = tx.send(WorkerMsg::Export { result });
     });
 }
 

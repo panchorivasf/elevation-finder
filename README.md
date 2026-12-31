@@ -30,8 +30,11 @@ The Linux binary is `target/release/elevation-finder`.
 - Scroll to zoom
 - Search box flies the camera to a place
 - Minimum and maximum elevation fields update the highlight
+- Export overlay saves a KMZ of the selected elevation range that Google Earth can open as a map overlay
 
 While terrain is loading, the 3D view shows how many elevation tiles have arrived. Tiles that are still loading or failed are drawn gray and are not treated as elevation. If some tiles are missing, the view says how many and offers Retry. If elevation tiles cannot be downloaded, the view shows the error.
+
+**Export overlay** writes a `.kmz` file of the selected minimum and maximum elevation. Terrain outside that range is transparent. If no range is entered, the export stops and the status line asks for a range. In Google Earth, open that file to drape the overlay on the map. The overlay is north-up and uses the geographic bounds of the area currently loaded.
 
 ## Data sources
 

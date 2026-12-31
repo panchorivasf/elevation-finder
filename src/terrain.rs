@@ -26,6 +26,11 @@ pub struct HeightField {
     pub valid: Vec<bool>,
     pub missing_tiles: usize,
     pub tile_count: usize,
+    /// Geographic edges of the loaded tile grid. North is the top of row 0.
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
 }
 
 impl HeightField {
@@ -166,6 +171,10 @@ struct TileGrid {
     jobs: Vec<(i32, i32, u32, u32)>,
     origin_lat: f64,
     origin_lon: f64,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
     samples: usize,
     meters_x: f32,
     meters_z: f32,
@@ -208,6 +217,10 @@ impl TileGrid {
             jobs,
             origin_lat,
             origin_lon,
+            west,
+            south,
+            east,
+            north,
             samples,
             meters_x: meters_x.max(1.0),
             meters_z: meters_z.max(1.0),
@@ -226,6 +239,10 @@ impl TileGrid {
             valid: vec![false; self.samples * self.samples],
             missing_tiles: 0,
             tile_count: self.jobs.len(),
+            west: wrap_longitude(self.west),
+            south: self.south,
+            east: wrap_longitude(self.east),
+            north: self.north,
         }
     }
 
@@ -243,6 +260,17 @@ impl TileGrid {
             }
         }
     }
+}
+
+fn wrap_longitude(lon: f64) -> f64 {
+    let mut wrapped = lon;
+    while wrapped > 180.0 {
+        wrapped -= 360.0;
+    }
+    while wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
 }
 
 fn tile_agent() -> &'static ureq::Agent {
@@ -298,7 +326,7 @@ fn fetch_tile(zoom: u32, x: u32, y: u32) -> Result<image::DynamicImage, String> 
     Ok(image)
 }
 
-fn no_data_color() -> Srgba {
+pub(crate) fn no_data_color() -> Srgba {
     Srgba::new(118, 122, 128, 255)
 }
 
@@ -381,7 +409,7 @@ fn neighbor_elevation(field: &HeightField, x: usize, z: usize, fallback_x: usize
     }
 }
 
-fn color_for_elevation(elev: f32, min_elev: f32, max_elev: f32) -> Srgba {
+pub(crate) fn color_for_elevation(elev: f32, min_elev: f32, max_elev: f32) -> Srgba {
     let base = if elev <= 0.5 {
         Srgba::new(46, 92, 138, 255)
     } else if elev < 400.0 {
@@ -455,6 +483,10 @@ mod tests {
             valid: vec![true; 128 * 128],
             missing_tiles: 0,
             tile_count: 25,
+            west: -71.8,
+            south: -35.6,
+            east: -70.8,
+            north: -34.6,
         };
         let (m_lat, m_lon) = meters_per_degree(field.origin_lat);
         let lat = -34.9853680;
@@ -481,6 +513,10 @@ mod tests {
             valid: vec![true; 9],
             missing_tiles: 0,
             tile_count: 1,
+            west: -71.3,
+            south: -35.1,
+            east: -71.1,
+            north: -34.9,
         };
         let mesh = build_mesh(&field, 0.0, 100.0, 1.0);
         let positions = match mesh.positions {
@@ -525,6 +561,10 @@ mod tests {
             valid: vec![true, false],
             missing_tiles: 1,
             tile_count: 2,
+            west: -0.1,
+            south: -0.1,
+            east: 0.1,
+            north: 0.1,
         };
         // A range that includes 0 m would highlight a false sea-level fill.
         let mesh = build_mesh(&field, 0.0, 3000.0, 1.0);
