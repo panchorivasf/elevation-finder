@@ -77,8 +77,32 @@ jobs:
       - name: Reject a Visual C++ runtime dependency
         shell: pwsh
         run: |
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $dumpbin = $null
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path -LiteralPath $vswhere) {
+            $installPath = & $vswhere -latest -products * -property installationPath
+            if ($installPath) {
+              $installPath = ([string]$installPath).Trim()
+              $pattern = Join-Path $installPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe"
+              $dumpbin = Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+            }
+          }
+          if (-not $dumpbin) {
+            foreach ($root in @(
+              (Join-Path ${env:ProgramFiles} "Microsoft Visual Studio"),
+              (Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio")
+            )) {
+              if (-not (Test-Path -LiteralPath $root)) { continue }
+              $dumpbin = Get-ChildItem -LiteralPath $root -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } |
+                Select-Object -First 1
+              if ($dumpbin) { break }
+            }
+          }
           if (-not $dumpbin) { throw "dumpbin.exe was not found." }
+          Write-Output "Using $($dumpbin.FullName)"
           $output = & $dumpbin.FullName /dependents target\release\elevation-finder.exe | Out-String
           Write-Output $output
           if ($output -match "VCRUNTIME") { throw "elevation-finder.exe still imports the Visual C++ runtime." }
