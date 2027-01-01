@@ -74,9 +74,9 @@ fn search_nominatim(query: &str) -> Result<Vec<SearchHit>, String> {
         .set("Accept-Language", "en")
         .call()
         .map_err(|_| "Place search failed. The connection timed out or failed.".to_string())?;
-    let hits: Vec<NominatimHit> = response
-        .into_json()
-        .map_err(|_| "Place search failed. The search service returned an unreadable response.".to_string())?;
+    let hits: Vec<NominatimHit> = response.into_json().map_err(|_| {
+        "Place search failed. The search service returned an unreadable response.".to_string()
+    })?;
     Ok(hits
         .into_iter()
         .filter_map(|hit| {
@@ -106,9 +106,9 @@ fn search_open_meteo(query: &str) -> Result<Vec<SearchHit>, String> {
         .set("User-Agent", USER_AGENT)
         .call()
         .map_err(|_| "Place search failed. The connection timed out or failed.".to_string())?;
-    let body: OpenMeteoResponse = response
-        .into_json()
-        .map_err(|_| "Place search failed. The search service returned an unreadable response.".to_string())?;
+    let body: OpenMeteoResponse = response.into_json().map_err(|_| {
+        "Place search failed. The search service returned an unreadable response.".to_string()
+    })?;
     Ok(body
         .results
         .unwrap_or_default()
@@ -193,6 +193,14 @@ pub fn local_xz(origin_lat: f64, origin_lon: f64, lat: f64, lon: f64) -> (f32, f
     (x, z)
 }
 
+/// Inverse of `local_xz`. East is +x and north is -z.
+pub fn local_to_lat_lon(origin_lat: f64, origin_lon: f64, x: f32, z: f32) -> (f64, f64) {
+    let (m_lat, m_lon) = meters_per_degree(origin_lat);
+    let lat = origin_lat - (z as f64) / m_lat;
+    let lon = origin_lon + (x as f64) / m_lon;
+    (lat, lon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +231,14 @@ mod tests {
         let (_, north_z) = local_xz(-35.0, -71.2, -34.9, -71.2);
         assert!(east_x > 0.0, "east of the origin must be +x");
         assert!(north_z < 0.0, "north of the origin must be -z");
+    }
+
+    #[test]
+    fn local_round_trip_returns_the_same_place() {
+        let (x, z) = local_xz(-34.98, -71.24, -34.97, -71.22);
+        let (lat, lon) = local_to_lat_lon(-34.98, -71.24, x, z);
+        assert!((lat + 34.97).abs() < 1e-5);
+        assert!((lon + 71.22).abs() < 1e-5);
     }
 
     #[test]

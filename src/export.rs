@@ -103,8 +103,7 @@ pub fn write_kmz(path: &Path, overlay: &OverlayExport) -> Result<(), String> {
                 .map_err(|_| format!("Could not create the folder for {}.", path.display()))?;
         }
     }
-    let file = File::create(path)
-        .map_err(|_| format!("Could not write {}.", path.display()))?;
+    let file = File::create(path).map_err(|_| format!("Could not write {}.", path.display()))?;
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     zip.start_file(OVERLAY_KML, options)
@@ -221,6 +220,10 @@ mod tests {
             south: 8.0,
             east: 22.0,
             north: 10.0,
+            zoom: 8,
+            tile_x0: 0,
+            tile_y0: 0,
+            tiles_across: 1,
         }
     }
 
@@ -339,9 +342,7 @@ mod tests {
             .expect("overlay.png")
             .read_to_end(&mut png)
             .expect("read png");
-        let image = image::load_from_memory(&png)
-            .expect("png")
-            .into_rgba8();
+        let image = image::load_from_memory(&png).expect("png").into_rgba8();
         assert_eq!(image.dimensions(), (3, 3));
         assert_eq!(
             pixel_rgba(&image, 0, 0),
@@ -363,11 +364,13 @@ mod tests {
             default_export_name("Colorado"),
             "elevation-finder-colorado.kmz"
         );
+        assert_eq!(default_export_name("Curicó"), "elevation-finder-curicó.kmz");
         assert_eq!(
-            default_export_name("Curicó"),
-            "elevation-finder-curicó.kmz"
+            ensure_kmz_path(PathBuf::from("overlay"))
+                .file_name()
+                .unwrap(),
+            "overlay.kmz"
         );
-        assert_eq!(ensure_kmz_path(PathBuf::from("overlay")).file_name().unwrap(), "overlay.kmz");
     }
 
     #[test]
@@ -376,7 +379,10 @@ mod tests {
         assert!(err.contains("Select a minimum and maximum elevation"));
         let err = selected_export_range("500", "  ").expect_err("empty maximum");
         assert!(err.contains("Select a minimum and maximum elevation"));
-        assert_eq!(selected_export_range("500", "3000").unwrap(), (500.0, 3000.0));
+        assert_eq!(
+            selected_export_range("500", "3000").unwrap(),
+            (500.0, 3000.0)
+        );
     }
 
     #[test]

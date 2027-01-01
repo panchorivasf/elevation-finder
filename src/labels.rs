@@ -51,7 +51,12 @@ pub fn load_area_labels(field: &HeightField, zoom_hint: f64) -> Result<Vec<MapLa
     labels.retain(|label| {
         label.lon >= west && label.lon <= east && label.lat >= south && label.lat <= north
     });
-    Ok(select_labels(labels, zoom_hint, (north + south) * 0.5, (west + east) * 0.5))
+    Ok(select_labels(
+        labels,
+        zoom_hint,
+        (north + south) * 0.5,
+        (west + east) * 0.5,
+    ))
 }
 
 pub fn select_labels(
@@ -126,7 +131,7 @@ fn field_bounds(field: &HeightField) -> (f64, f64, f64, f64) {
     (west, south, east, north)
 }
 
-fn tile_template() -> Result<String, String> {
+pub(crate) fn tile_template() -> Result<String, String> {
     static TEMPLATE: OnceLock<String> = OnceLock::new();
     if let Some(template) = TEMPLATE.get() {
         return Ok(template.clone());
@@ -177,7 +182,8 @@ fn parse_place_tile(
     tile_x: u32,
     tile_y: u32,
 ) -> Result<Vec<MapLabel>, String> {
-    let reader = Reader::new(bytes.to_vec()).map_err(|err| format!("Place-name tile failed: {err}"))?;
+    let reader =
+        Reader::new(bytes.to_vec()).map_err(|err| format!("Place-name tile failed: {err}"))?;
     let layers = reader
         .get_layer_metadata()
         .map_err(|err| format!("Place-name tile failed: {err}"))?;
@@ -193,7 +199,8 @@ fn parse_place_tile(
         let Some(properties) = feature.properties.as_ref() else {
             continue;
         };
-        let Some(name) = string_prop(properties, "name:en").or_else(|| string_prop(properties, "name"))
+        let Some(name) =
+            string_prop(properties, "name:en").or_else(|| string_prop(properties, "name"))
         else {
             continue;
         };
@@ -213,10 +220,7 @@ fn parse_place_tile(
     Ok(labels)
 }
 
-fn string_prop(
-    properties: &std::collections::HashMap<String, Value>,
-    key: &str,
-) -> Option<String> {
+fn string_prop(properties: &std::collections::HashMap<String, Value>, key: &str) -> Option<String> {
     match properties.get(key) {
         Some(Value::String(value)) if !value.trim().is_empty() => Some(value.clone()),
         _ => None,

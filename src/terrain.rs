@@ -1,4 +1,7 @@
-use crate::geo::{lat_to_tile_y, lon_to_tile_x, meters_per_degree, tile_x_to_lon, tile_y_to_lat};
+use crate::geo::{
+    lat_to_tile_y, local_to_lat_lon, local_xz, lon_to_tile_x, meters_per_degree, tile_x_to_lon,
+    tile_y_to_lat,
+};
 use image::GenericImageView;
 use std::collections::HashMap;
 use std::io::Read;
@@ -31,6 +34,14 @@ pub struct HeightField {
     pub south: f64,
     pub east: f64,
     pub north: f64,
+    /// Tile zoom used to download this field. Satellite imagery uses a higher zoom.
+    pub zoom: u32,
+    /// Unwrapped tile column of the west edge. May be negative before wrapping.
+    pub tile_x0: i32,
+    /// Tile row of the north edge.
+    pub tile_y0: i32,
+    /// Tile columns and rows covering the field.
+    pub tiles_across: u32,
 }
 
 impl HeightField {
@@ -40,6 +51,83 @@ impl HeightField {
             return None;
         }
         Some(self.elevations[index])
+    }
+
+    /// Elevation under a local point, clamped to the field when the point is outside.
+    pub fn ground_elevation(&self, x: f32, z: f32) -> f32 {
+        if let Some(elev) = self.elevation_at_local(x, z) {
+            return elev;
+        }
+        let half_w = self.meters_x * (self.width.saturating_sub(1) as f32) * 0.5;
+        let half_h = self.meters_z * (self.height.saturating_sub(1) as f32) * 0.5;
+        let clamped_x = x.clamp(-half_w, half_w);
+        let clamped_z = z.clamp(-half_h, half_h);
+        self.elevation_at_local(clamped_x, clamped_z).unwrap_or(0.0)
+    }
+
+    /// Elevation of the rendered terrain triangle under a local point.
+    /// Matches `build_surface_mesh`: each cell is split from the north-east
+    /// corner to the south-west corner.
+    pub fn mesh_elevation(&self, x: f32, z: f32) -> f32 {
+        if self.width < 2 || self.height < 2 {
+            return self.ground_elevation(x, z);
+        }
+        let half_w = self.meters_x * (self.width.saturating_sub(1) as f32) * 0.5;
+        let half_h = self.meters_z * (self.height.saturating_sub(1) as f32) * 0.5;
+        let x = x.clamp(-half_w, half_w);
+        let z = z.clamp(-half_h, half_h);
+        let u = (x / self.meters_x) + (self.width as f32 - 1.0) * 0.5;
+        let v = (self.height as f32 - 1.0) * 0.5 + (z / self.meters_z);
+        let x0 = u.floor().clamp(0.0, (self.width - 2) as f32) as usize;
+        let z0 = v.floor().clamp(0.0, (self.height - 2) as f32) as usize;
+        let tx = (u - x0 as f32).clamp(0.0, 1.0);
+        let tz = (v - z0 as f32).clamp(0.0, 1.0);
+        let elev = |sx: usize, sz: usize| {
+            if self.sample_valid(sx, sz) {
+                self.elevations[sz * self.width + sx]
+            } else {
+                0.0
+            }
+        };
+        let e00 = elev(x0, z0);
+        let e10 = elev(x0 + 1, z0);
+        let e01 = elev(x0, z0 + 1);
+        let e11 = elev(x0 + 1, z0 + 1);
+        if tx + tz <= 1.0 {
+            e00 + (e10 - e00) * tx + (e01 - e00) * tz
+        } else {
+            e11 + (e01 - e11) * (1.0 - tx) + (e10 - e11) * (1.0 - tz)
+        }
+    }
+
+    /// Bilinear elevation at a north-up UV. `u` grows east and `v` grows south.
+    pub fn elevation_at_uv(&self, u: f32, v: f32) -> Option<f32> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let x = u.clamp(0.0, 1.0) * (self.width.saturating_sub(1) as f32);
+        let z = v.clamp(0.0, 1.0) * (self.height.saturating_sub(1) as f32);
+        let x0 = x.floor() as usize;
+        let z0 = z.floor() as usize;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let z1 = (z0 + 1).min(self.height - 1);
+        let tx = x - x0 as f32;
+        let tz = z - z0 as f32;
+        let sample = |sx: usize, sz: usize| -> Option<f32> {
+            let index = sz * self.width + sx;
+            if self.valid.get(index).copied().unwrap_or(false) {
+                Some(self.elevations[index])
+            } else {
+                None
+            }
+        };
+        let e00 = sample(x0, z0)?;
+        let e10 = sample(x1, z0)?;
+        let e01 = sample(x0, z1)?;
+        let e11 = sample(x1, z1)?;
+        let north = e00 + (e10 - e00) * tx;
+        let south = e01 + (e11 - e01) * tx;
+        Some(north + (south - north) * tz)
     }
 
     fn sample_index(&self, x: f32, z: f32) -> Option<(usize, usize, usize)> {
@@ -55,10 +143,7 @@ impl HeightField {
     }
 
     fn sample_valid(&self, x: usize, z: usize) -> bool {
-        self.valid
-            .get(z * self.width + x)
-            .copied()
-            .unwrap_or(false)
+        self.valid.get(z * self.width + x).copied().unwrap_or(false)
     }
 }
 
@@ -178,6 +263,9 @@ struct TileGrid {
     samples: usize,
     meters_x: f32,
     meters_z: f32,
+    tile_x0: i32,
+    tile_y0: i32,
+    tiles_across: u32,
 }
 
 impl TileGrid {
@@ -224,6 +312,9 @@ impl TileGrid {
             samples,
             meters_x: meters_x.max(1.0),
             meters_z: meters_z.max(1.0),
+            tile_x0: center_x - TILE_RADIUS,
+            tile_y0: center_y - TILE_RADIUS,
+            tiles_across: (TILE_RADIUS * 2 + 1) as u32,
         })
     }
 
@@ -243,6 +334,10 @@ impl TileGrid {
             south: self.south,
             east: wrap_longitude(self.east),
             north: self.north,
+            zoom: self.zoom,
+            tile_x0: self.tile_x0,
+            tile_y0: self.tile_y0,
+            tiles_across: self.tiles_across,
         }
     }
 
@@ -317,7 +412,9 @@ fn fetch_tile(zoom: u32, x: u32, y: u32) -> Result<image::DynamicImage, String> 
         .into_reader()
         .take(8_000_000)
         .read_to_end(&mut bytes)
-        .map_err(|_| "Could not read an elevation tile. The connection timed out or failed.".to_string())?;
+        .map_err(|_| {
+            "Could not read an elevation tile. The connection timed out or failed.".to_string()
+        })?;
     let image = image::load_from_memory(&bytes)
         .map_err(|_| format!("Could not decode elevation tile {zoom}/{x}/{y}."))?;
     if image.width() == 0 || image.height() == 0 {
@@ -341,25 +438,69 @@ fn decode_terrarium(image: &image::DynamicImage, x: u32, y: u32) -> f32 {
     (r * 256.0 + g + b / 256.0) - 32768.0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceStyle {
+    Terrain,
+    Imagery,
+}
+
 pub fn build_mesh(field: &HeightField, min_elev: f32, max_elev: f32, exaggeration: f32) -> CpuMesh {
+    build_surface_mesh(
+        field,
+        min_elev,
+        max_elev,
+        exaggeration,
+        SurfaceStyle::Terrain,
+    )
+}
+
+pub fn build_surface_mesh(
+    field: &HeightField,
+    min_elev: f32,
+    max_elev: f32,
+    exaggeration: f32,
+    style: SurfaceStyle,
+) -> CpuMesh {
     let w = field.width;
     let h = field.height;
     let mut positions = Vec::with_capacity(w * h);
     let mut colors = Vec::with_capacity(w * h);
+    let mut uvs = Vec::with_capacity(w * h);
     let mut normals = vec![vec3(0.0, 1.0, 0.0); w * h];
 
     for z in 0..h {
         for x in 0..w {
             let valid = field.sample_valid(x, z);
-            let elev = if valid { field.elevations[z * w + x] } else { 0.0 };
+            let elev = if valid {
+                field.elevations[z * w + x]
+            } else {
+                0.0
+            };
             let px = (x as f32 - (w as f32 - 1.0) * 0.5) * field.meters_x;
             // Row 0 is north. North is -z so the map is not mirrored.
             let pz = (z as f32 - (h as f32 - 1.0) * 0.5) * field.meters_z;
             positions.push(vec3(px, elev * exaggeration, pz));
-            colors.push(if valid {
-                color_for_elevation(elev, min_elev, max_elev)
-            } else {
-                no_data_color()
+            // three-d expects v flipped from the usual bottom-left origin, so
+            // north (row 0) is v = 0 and the west edge is u = 0.
+            uvs.push(vec2(
+                x as f32 / (w.saturating_sub(1) as f32).max(1.0),
+                z as f32 / (h.saturating_sub(1) as f32).max(1.0),
+            ));
+            colors.push(match style {
+                SurfaceStyle::Terrain => {
+                    if valid {
+                        color_for_elevation(elev, min_elev, max_elev)
+                    } else {
+                        no_data_color()
+                    }
+                }
+                SurfaceStyle::Imagery => {
+                    if valid {
+                        Srgba::WHITE
+                    } else {
+                        no_data_color()
+                    }
+                }
             });
         }
     }
@@ -397,11 +538,105 @@ pub fn build_mesh(field: &HeightField, min_elev: f32, max_elev: f32, exaggeratio
         indices: Indices::U32(indices),
         normals: Some(normals),
         colors: Some(colors),
+        uvs: if style == SurfaceStyle::Imagery {
+            Some(uvs)
+        } else {
+            None
+        },
         ..Default::default()
     }
 }
 
-fn neighbor_elevation(field: &HeightField, x: usize, z: usize, fallback_x: usize, fallback_z: usize) -> f32 {
+/// Terrain mesh for a high-resolution imagery patch. Lifted slightly so it
+/// sits above the base mosaic without covering the road ribbons.
+pub fn build_imagery_patch_mesh(
+    field: &HeightField,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    exaggeration: f32,
+) -> CpuMesh {
+    let (west_x, north_z) = local_xz(field.origin_lat, field.origin_lon, north, west);
+    let (east_x, south_z) = local_xz(field.origin_lat, field.origin_lon, south, east);
+    let min_x = west_x.min(east_x);
+    let max_x = west_x.max(east_x);
+    let min_z = north_z.min(south_z);
+    let max_z = north_z.max(south_z);
+    let sample_x = |x: f32| ((x / field.meters_x) + (field.width as f32 - 1.0) * 0.5).round() as i32;
+    let sample_z = |z: f32| {
+        ((field.height as f32 - 1.0) * 0.5 + (z / field.meters_z)).round() as i32
+    };
+    let x0 = sample_x(min_x).clamp(0, field.width.saturating_sub(1) as i32) as usize;
+    let x1 = sample_x(max_x).clamp(0, field.width.saturating_sub(1) as i32) as usize;
+    let z0 = sample_z(min_z).clamp(0, field.height.saturating_sub(1) as i32) as usize;
+    let z1 = sample_z(max_z).clamp(0, field.height.saturating_sub(1) as i32) as usize;
+    let x_start = x0.min(x1);
+    let x_end = x0.max(x1);
+    let z_start = z0.min(z1);
+    let z_end = z0.max(z1);
+    if x_end <= x_start || z_end <= z_start {
+        return CpuMesh::default();
+    }
+
+    let cols = x_end - x_start + 1;
+    let rows = z_end - z_start + 1;
+    let mut positions = Vec::with_capacity(cols * rows);
+    let mut colors = Vec::with_capacity(cols * rows);
+    let mut uvs = Vec::with_capacity(cols * rows);
+    let lon_span = (east - west).abs().max(1e-9);
+    let lat_span = (north - south).abs().max(1e-9);
+
+    for z in z_start..=z_end {
+        for x in x_start..=x_end {
+            let valid = field.sample_valid(x, z);
+            let elev = if valid {
+                field.elevations[z * field.width + x]
+            } else {
+                0.0
+            };
+            let px = (x as f32 - (field.width as f32 - 1.0) * 0.5) * field.meters_x;
+            let pz = (z as f32 - (field.height as f32 - 1.0) * 0.5) * field.meters_z;
+            positions.push(vec3(px, elev * exaggeration + 2.5, pz));
+            let (lat, lon) = local_to_lat_lon(field.origin_lat, field.origin_lon, px, pz);
+            let u = ((lon - west) / lon_span).clamp(0.0, 1.0) as f32;
+            let v = ((north - lat) / lat_span).clamp(0.0, 1.0) as f32;
+            uvs.push(vec2(u, v));
+            colors.push(if valid {
+                Srgba::WHITE
+            } else {
+                no_data_color()
+            });
+        }
+    }
+
+    let mut indices = Vec::with_capacity((cols - 1) * (rows - 1) * 6);
+    for z in 0..rows - 1 {
+        for x in 0..cols - 1 {
+            let i = (z * cols + x) as u32;
+            let right = i + 1;
+            let down = i + cols as u32;
+            let down_right = down + 1;
+            indices.extend_from_slice(&[i, down, right, right, down, down_right]);
+        }
+    }
+
+    CpuMesh {
+        positions: Positions::F32(positions),
+        indices: Indices::U32(indices),
+        colors: Some(colors),
+        uvs: Some(uvs),
+        ..Default::default()
+    }
+}
+
+fn neighbor_elevation(
+    field: &HeightField,
+    x: usize,
+    z: usize,
+    fallback_x: usize,
+    fallback_z: usize,
+) -> f32 {
     if field.sample_valid(x, z) {
         field.elevations[z * field.width + x]
     } else {
@@ -487,6 +722,10 @@ mod tests {
             south: -35.6,
             east: -70.8,
             north: -34.6,
+            zoom: 10,
+            tile_x0: 0,
+            tile_y0: 0,
+            tiles_across: 5,
         };
         let (m_lat, m_lon) = meters_per_degree(field.origin_lat);
         let lat = -34.9853680;
@@ -497,7 +736,10 @@ mod tests {
             .elevation_at_local(x, z)
             .expect("Curicó should fall inside a field centered nearby");
         assert!((elev - 420.0).abs() < 0.01);
-        assert!(z < 0.0, "a point north of the origin should have negative z");
+        assert!(
+            z < 0.0,
+            "a point north of the origin should have negative z"
+        );
     }
 
     #[test]
@@ -517,6 +759,10 @@ mod tests {
             south: -35.1,
             east: -71.1,
             north: -34.9,
+            zoom: 10,
+            tile_x0: 0,
+            tile_y0: 0,
+            tiles_across: 1,
         };
         let mesh = build_mesh(&field, 0.0, 100.0, 1.0);
         let positions = match mesh.positions {
@@ -526,12 +772,51 @@ mod tests {
         let northwest = positions[0];
         let northeast = positions[2];
         let southwest = positions[6];
-        assert!(northwest.z < 0.0 && northeast.z < 0.0, "north edge must be -z");
+        assert!(
+            northwest.z < 0.0 && northeast.z < 0.0,
+            "north edge must be -z"
+        );
         assert!(southwest.z > 0.0, "south edge must be +z");
         assert!(northwest.x < 0.0, "west edge must be -x");
         assert!(northeast.x > 0.0, "east edge must be +x");
         // Looking north, east is on the right: northeast is to the right of northwest.
         assert!(northeast.x > northwest.x);
+    }
+
+    #[test]
+    fn mesh_elevation_matches_triangle_corners_and_interior() {
+        let field = HeightField {
+            origin_lat: -35.0,
+            origin_lon: -71.2,
+            width: 3,
+            height: 3,
+            meters_x: 100.0,
+            meters_z: 100.0,
+            elevations: vec![
+                10.0, 20.0, 30.0, //
+                40.0, 50.0, 60.0, //
+                70.0, 80.0, 90.0,
+            ],
+            valid: vec![true; 9],
+            missing_tiles: 0,
+            tile_count: 1,
+            west: -71.3,
+            south: -35.1,
+            east: -71.1,
+            north: -34.9,
+            zoom: 10,
+            tile_x0: 0,
+            tile_y0: 0,
+            tiles_across: 1,
+        };
+        assert!((field.mesh_elevation(-100.0, -100.0) - 10.0).abs() < 0.01);
+        assert!((field.mesh_elevation(0.0, -100.0) - 20.0).abs() < 0.01);
+        assert!((field.mesh_elevation(-100.0, 0.0) - 40.0).abs() < 0.01);
+        let mid = field.mesh_elevation(-50.0, -50.0);
+        assert!(
+            (mid - 30.0).abs() < 0.01,
+            "the cell diagonal from north-east to south-west should read 30 m, got {mid}"
+        );
     }
 
     #[test]
@@ -544,7 +829,10 @@ mod tests {
         let y = lat_to_tile_y(lat, zoom).floor() as i32;
         let n = 1i32 << zoom;
         assert!(x >= 0 && x < n);
-        assert!(y > n / 2, "southern latitudes sit in the lower half of the tile grid");
+        assert!(
+            y > n / 2,
+            "southern latitudes sit in the lower half of the tile grid"
+        );
         assert!(y >= 0 && y < n);
     }
 
@@ -565,6 +853,10 @@ mod tests {
             south: -0.1,
             east: 0.1,
             north: 0.1,
+            zoom: 8,
+            tile_x0: 0,
+            tile_y0: 0,
+            tiles_across: 1,
         };
         // A range that includes 0 m would highlight a false sea-level fill.
         let mesh = build_mesh(&field, 0.0, 3000.0, 1.0);
@@ -590,5 +882,37 @@ mod tests {
         assert_eq!((ocean.r, ocean.g, ocean.b), (46, 92, 138));
         let land = color_for_elevation(40.0, 500.0, 3000.0);
         assert_ne!((land.r, land.g, land.b), (46, 92, 138));
+    }
+
+    #[test]
+    fn imagery_mesh_keeps_north_at_v_zero_and_leaves_valid_samples_white() {
+        let field = HeightField {
+            origin_lat: 0.0,
+            origin_lon: 0.0,
+            width: 2,
+            height: 2,
+            meters_x: 100.0,
+            meters_z: 100.0,
+            elevations: vec![10.0, 20.0, 30.0, 40.0],
+            valid: vec![true, true, true, false],
+            missing_tiles: 1,
+            tile_count: 2,
+            west: -0.1,
+            south: -0.1,
+            east: 0.1,
+            north: 0.1,
+            zoom: 8,
+            tile_x0: 0,
+            tile_y0: 0,
+            tiles_across: 1,
+        };
+        let mesh = build_surface_mesh(&field, 0.0, 100.0, 1.0, SurfaceStyle::Imagery);
+        let uvs = mesh.uvs.expect("imagery mesh needs uvs");
+        assert!((uvs[0].x - 0.0).abs() < 0.001 && (uvs[0].y - 0.0).abs() < 0.001);
+        assert!((uvs[1].x - 1.0).abs() < 0.001 && (uvs[1].y - 0.0).abs() < 0.001);
+        assert!((uvs[2].y - 1.0).abs() < 0.001, "south edge must be v = 1");
+        let colors = mesh.colors.expect("mesh colors");
+        assert_eq!((colors[0].r, colors[0].g, colors[0].b), (255, 255, 255));
+        assert_eq!((colors[3].r, colors[3].g, colors[3].b), (118, 122, 128));
     }
 }
