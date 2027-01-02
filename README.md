@@ -32,7 +32,7 @@ The Linux binary is `target/release/elevation-finder`.
 - The north-up arrow turns the view so north is up. It keeps the current zoom and 2D/3D mode.
 - **2D/3D** switches between the overhead view and the 3D view. Pan and zoom still work in 2D.
 - **Reset** restores the default 3D view of the current place.
-- **Terrain**, **Satellite**, and **Hybrid** change the map surface. Satellite shows imagery with only the selected elevation range overlaid. Hybrid keeps that satellite imagery and draws OpenStreetMap locality names as screen labels, which stay sharp while zooming. **Show roads** draws vector roads on the terrain and road names as screen text. Turn it off to hide roads and road names.
+- **Terrain** and **Satellite** change the map surface. Satellite shows high-resolution imagery with only the selected elevation range overlaid. City and locality names stay as screen labels on every map style. **Show roads** draws vector roads and street names on Satellite. Terrain hides the road overlay. Turn Show roads off to hide roads and street names.
 - Search box flies the camera to a place
 - Minimum and maximum elevation fields update the highlight
 - Export overlay saves a KMZ of the selected elevation range that Google Earth can open as a map overlay
@@ -47,7 +47,7 @@ While terrain is loading, the 3D view shows how many elevation tiles have arrive
 
 - Elevation: [Mapterhorn](https://mapterhorn.com/) Terrarium tiles
 - Place search: [Nominatim](https://nominatim.openstreetmap.org/) with [Open-Meteo](https://open-meteo.com/) as a backup
-- Locality labels: OpenStreetMap place names from OpenFreeMap, with the searched place always labeled. Hybrid uses these same screen labels.
+- Locality labels: OpenStreetMap place names from OpenFreeMap, with the searched place always labeled. These stay as screen labels on Terrain and Satellite.
 - Satellite imagery: Esri World Imagery, loaded at a higher zoom than the elevation grid. A close view also loads a sharper patch under the camera, with a bounded tile count.
 - Roads: OpenStreetMap vector roads from OpenFreeMap, drawn as lines on the terrain. Road names are screen text. **Show roads** can hide both.
 

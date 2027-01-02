@@ -24,7 +24,6 @@ pub const DETAIL_DISTANCE: f32 = 32_000.0;
 pub enum MapStyle {
     Terrain,
     Satellite,
-    Hybrid,
 }
 
 #[derive(Clone)]

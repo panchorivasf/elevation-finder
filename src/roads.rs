@@ -549,10 +549,9 @@ mod tests {
     }
 
     #[test]
-    fn hiding_roads_hides_the_overlay_on_satellite_and_hybrid() {
-        assert!(roads_visible(true, MapStyle::Hybrid));
+    fn hiding_roads_hides_the_overlay_on_satellite() {
         assert!(roads_visible(true, MapStyle::Satellite));
-        assert!(!roads_visible(false, MapStyle::Hybrid));
+        assert!(!roads_visible(false, MapStyle::Satellite));
         assert!(!roads_visible(true, MapStyle::Terrain));
     }
 

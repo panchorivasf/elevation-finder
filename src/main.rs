@@ -527,18 +527,11 @@ fn main() {
                                 state.map_style = MapStyle::Satellite;
                                 style_changed = true;
                             }
-                            if ui
-                                .selectable_label(state.map_style == MapStyle::Hybrid, "Hybrid")
-                                .clicked()
-                            {
-                                state.map_style = MapStyle::Hybrid;
-                                style_changed = true;
-                            }
                         });
-                        ui.label("Satellite shows imagery with only the selected elevation range overlaid. Hybrid keeps that imagery and draws OpenStreetMap locality names that stay sharp while zooming.");
+                        ui.label("Satellite shows high-resolution imagery with only the selected elevation range overlaid. City and locality names stay as screen labels.");
                         if ui
                             .checkbox(&mut state.show_roads, "Show roads")
-                            .on_hover_text("Draw vector roads and road names on Satellite and Hybrid. Turn this off to hide roads and road names.")
+                            .on_hover_text("Draw vector roads and street names on Satellite. Turn this off to hide roads and street names.")
                             .changed()
                         {
                             roads_changed = true;
@@ -996,10 +989,6 @@ fn main() {
                     MapStyle::Terrain => "Terrain view.".to_string(),
                     MapStyle::Satellite => {
                         "Satellite imagery with the selected elevation range overlaid.".to_string()
-                    }
-                    MapStyle::Hybrid => {
-                        "Hybrid imagery with locality names and the selected elevation range."
-                            .to_string()
                     }
                 };
             } else if state.map_style != MapStyle::Terrain {
